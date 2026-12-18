@@ -298,7 +298,7 @@ Set `ELASTIC_OTEL_USE_PATH_AS_SPAN_NAME` to `true` to name those spans `{method}
 
 Because paths often contain identifiers, this can create many distinct span names. Use [`ELASTIC_OTEL_SPAN_NAME_GROUPS`](#elastic_otel_span_name_groups-details) to consolidate them.
 
-This can be changed at runtime with the `use_path_as_span_name` [central configuration setting](#central-configuration-settings).
+You can change this at runtime with the `use_path_as_span_name` [central configuration setting](#central-configuration-settings).
 
 Refer to the [migration guide](/reference/edot-node/migration.md#usepathastransactionname) for details on how this relates to the similar `usePathAsTransactionName` setting from the non-OTel Elastic Node.js APM agent.
 
