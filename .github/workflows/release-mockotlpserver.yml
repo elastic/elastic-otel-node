@@ -26,7 +26,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v7.1.0
         with:
           # Require npm 11.5.1 or later for https://docs.npmjs.com/trusted-publishers.
           node-version: 'v24.8.0'
@@ -52,7 +52,7 @@ jobs:
             org.opencontainers.image.vendor=Elastic
             org.opencontainers.image.title=mockotlpserver
             org.opencontainers.image.description=A mock OTLP server, for dev and testing
-      - uses: docker/login-action@v4.6.0
+      - uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
