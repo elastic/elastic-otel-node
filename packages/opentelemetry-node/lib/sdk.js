@@ -45,10 +45,15 @@ const {
     createDynConfSpanExporter,
     createDynConfMetricExporter,
     createDynConfLogRecordExporter,
-    setupDynConfExporters,
+    setupDynConf,
     dynConfSpanExporters,
+    dynConfSpanProcessors,
 } = require('./dynconf');
 const {createDefaultSampler} = require('./sampler');
+const {
+    parseUsePathAsEntrySpanName,
+    parseEntrySpanNameGroups,
+} = require('./span-name');
 const DISTRO_VERSION = require('../package.json').version;
 
 /**
@@ -299,7 +304,7 @@ function startNodeSDK(cfg = {}) {
     restoreEnvironment();
 
     // Setup for dynamic configuration of some SDK components.
-    setupDynConfExporters(sdk);
+    setupDynConf(sdk);
 
     // `ELASTIC_OTEL_CONTEXT_PROPAGATION_ONLY` is effectively the static-config
     // equivalent of `send_traces=false`.
@@ -308,6 +313,22 @@ function startNodeSDK(cfg = {}) {
     );
     if (contextPropagationOnly) {
         dynConfSpanExporters({enabled: false});
+    }
+
+    const usePathRaw = process.env.ELASTIC_OTEL_USE_PATH_AS_ENTRY_SPAN_NAME;
+    const usePath = parseUsePathAsEntrySpanName(usePathRaw);
+    if (usePath === null) {
+        log.warn(
+            `Invalid ELASTIC_OTEL_USE_PATH_AS_ENTRY_SPAN_NAME value: ${usePathRaw}. Using default of false`
+        );
+    }
+    const usePathAsEntrySpanName = usePath ?? false;
+    const entrySpanNameGroups =
+        parseEntrySpanNameGroups(
+            process.env.ELASTIC_OTEL_ENTRY_SPAN_NAME_GROUPS
+        ) ?? [];
+    if (usePathAsEntrySpanName || entrySpanNameGroups.length > 0) {
+        dynConfSpanProcessors({usePathAsEntrySpanName, entrySpanNameGroups});
     }
 
     // OpAMP for central config.
@@ -324,6 +345,8 @@ function startNodeSDK(cfg = {}) {
         sampler,
         samplingRate,
         contextPropagationOnly,
+        usePathAsEntrySpanName,
+        entrySpanNameGroups,
     });
 
     // Log a preamble by default. The primary goal is for getting clarity on

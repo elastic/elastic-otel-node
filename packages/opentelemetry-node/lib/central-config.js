@@ -28,9 +28,14 @@ const luggite = require('./luggite');
 const {getInstrumentationNamesFromStr} = require('./instrumentations');
 const {
     dynConfSpanExporters,
+    dynConfSpanProcessors,
     dynConfMetricExporters,
     dynConfLogRecordExporters,
 } = require('./dynconf');
+const {
+    parseUsePathAsEntrySpanName,
+    parseEntrySpanNameGroups,
+} = require('./span-name');
 
 // The key used in the AgentConfigMap.configMap for the Elastic central config
 // AgentConfigFile.
@@ -467,6 +472,57 @@ const REMOTE_CONFIG_HANDLERS = [
         },
     },
 
+    {
+        keys: ['use_path_as_entry_span_name'],
+        setter: (config, _sdkInfo, _opampClient) => {
+            const VAL_DEFAULT = initialConfig.use_path_as_entry_span_name;
+            const raw = config['use_path_as_entry_span_name'];
+            const parsed =
+                typeof raw === 'string'
+                    ? parseUsePathAsEntrySpanName(raw)
+                    : raw;
+            if (parsed === null) {
+                return `unknown "use_path_as_entry_span_name" value: "${raw}"`;
+            }
+            const [errmsg, val, verb] = _parseBoolConfigRawVal(
+                'use_path_as_entry_span_name',
+                parsed,
+                VAL_DEFAULT
+            );
+            if (errmsg) {
+                return errmsg;
+            }
+
+            dynConfSpanProcessors({usePathAsEntrySpanName: val});
+            log.info(
+                `central-config: ${verb} "use_path_as_entry_span_name" to "${val}"`
+            );
+            return null;
+        },
+    },
+
+    {
+        keys: ['entry_span_name_groups'],
+        setter: (config, _sdkInfo, _opampClient) => {
+            const raw = config['entry_span_name_groups'];
+            if (raw !== undefined && typeof raw !== 'string') {
+                return `unknown 'entry_span_name_groups' value type: ${typeof raw} (${raw})`;
+            }
+            let val = parseEntrySpanNameGroups(raw);
+            let verb = 'set';
+            if (val === undefined) {
+                val = initialConfig.entry_span_name_groups;
+                verb = 'reset';
+            }
+
+            dynConfSpanProcessors({entrySpanNameGroups: val});
+            log.info(
+                `central-config: ${verb} "entry_span_name_groups" to ${JSON.stringify(val)}`
+            );
+            return null;
+        },
+    },
+
     /**
      * The `opamp_polling_interval` value is a Kibana Agent Configuration
      * "duration" -- a string, e.g. "30s". It is currently configured
@@ -767,6 +823,8 @@ function setupCentralConfig(sdkInfo) {
     initialConfig.sampling_rate = sdkInfo.samplingRate;
     initialConfig.send_traces = !sdkInfo.contextPropagationOnly;
     initialConfig.heartbeatIntervalSeconds = heartbeatIntervalSeconds;
+    initialConfig.use_path_as_entry_span_name = sdkInfo.usePathAsEntrySpanName;
+    initialConfig.entry_span_name_groups = sdkInfo.entrySpanNameGroups;
     log.debug({initialConfig}, 'initial central config values');
 
     const client = createOpAMPClient({
