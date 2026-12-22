@@ -3,10 +3,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// Support for renaming spans at export time:
-// - `ELASTIC_OTEL_USE_PATH_AS_SPAN_NAME` / `use_path_as_span_name`
-// - `ELASTIC_OTEL_SPAN_NAME_GROUPS` / `span_name_groups`
-
 const {SpanKind} = require('@opentelemetry/api');
 const {
     ATTR_HTTP_REQUEST_METHOD,
@@ -14,18 +10,28 @@ const {
     ATTR_URL_PATH,
 } = require('@opentelemetry/semantic-conventions');
 
+const {log} = require('./logging');
+
 /**
- * @typedef {import('@opentelemetry/sdk-trace').ReadableSpan} ReadableSpan
+ * @typedef {import('@opentelemetry/sdk-trace').Span} Span
  */
 
-// The span name used by HTTP server instrumentations following semconv when
-// the request method is not a known one (`http.request.method` is `_OTHER`).
+// The semconv span name when `http.request.method` is `_OTHER`.
 const UNKNOWN_METHOD_SPAN_NAME = 'HTTP';
 
+const STAR = '*'.codePointAt(0);
+const QUESTION_MARK = '?'.codePointAt(0);
+
 /**
- * A case-sensitive matcher for patterns where `*` matches zero or more
- * characters. There is no escaping, so a pattern cannot match a literal `*`
- * other than via a wildcard.
+ * @param {number} codePoint
+ * @returns {number} The length in UTF-16 code units.
+ */
+function codePointLength(codePoint) {
+    return codePoint > 0xffff ? 2 : 1;
+}
+
+/**
+ * Matches `*` to zero or more code points and `?` to exactly one.
  */
 class WildcardMatcher {
     /**
@@ -33,72 +39,100 @@ class WildcardMatcher {
      */
     constructor(pattern) {
         this.pattern = pattern;
-        this._segments = pattern.split('*');
+        this._codePoints = Array.from(pattern, (c) => c.codePointAt(0));
     }
 
     /**
-     * Returns whether `str` matches the pattern.
-     *
-     * The pattern is split on `*` into segments. `str` must start with the
-     * first segment, end with the last one, and contain the segments in
-     * between in order.
-     *
      * @param {string} str
      * @returns {boolean}
      */
     matches(str) {
-        // The first and last segment must match, and then we find inner segments
-        // in between. If all the inner segments can be found, the wildcards match
-        // the characters surrounding them.
-        const segments = this._segments;
-        const first = segments[0];
-        if (segments.length === 1) {
-            return str === first;
-        }
-        const last = segments[segments.length - 1];
-        const end = str.length - last.length;
-        if (
-            end < first.length ||
-            !str.startsWith(first) ||
-            !str.endsWith(last)
-        ) {
-            return false;
-        }
-        let pos = first.length;
-        for (let i = 1; i < segments.length - 1; i++) {
-            const segment = segments[i];
-            if (segment === '') {
-                continue;
-            }
-            const idx = str.indexOf(segment, pos);
-            if (idx === -1 || idx + segment.length > end) {
+        const pattern = this._codePoints;
+        let patternIdx = 0;
+        let strIdx = 0;
+        let starIdx = -1;
+        let starEndIdx = 0;
+        while (strIdx < str.length) {
+            const codePoint = str.codePointAt(strIdx);
+            if (pattern[patternIdx] === STAR) {
+                starIdx = patternIdx;
+                starEndIdx = strIdx;
+                patternIdx++;
+            } else if (
+                pattern[patternIdx] === QUESTION_MARK ||
+                pattern[patternIdx] === codePoint
+            ) {
+                patternIdx++;
+                strIdx += codePointLength(codePoint);
+            } else if (starIdx !== -1) {
+                // Extend only the last `*`, to avoid exponential backtracking.
+                starEndIdx += codePointLength(str.codePointAt(starEndIdx));
+                strIdx = starEndIdx;
+                patternIdx = starIdx + 1;
+            } else {
                 return false;
             }
-            pos = idx + segment.length;
         }
-        return true;
+        while (pattern[patternIdx] === STAR) {
+            patternIdx++;
+        }
+        return patternIdx === pattern.length;
     }
 }
 
 /**
- * Parse a comma-separated list of span name group patterns. Parsing mimics
- * `getStringListFromEnv`, which is used for `ELASTIC_OTEL_SPAN_NAME_GROUPS`.
+ * Unlike `String#trim()`, this keeps other whitespace, e.g. non-breaking spaces.
  *
- * @param {string | undefined} str
- * @returns {string[]}
+ * @param {string} str
+ * @returns {string}
  */
-function parseSpanNameGroups(str) {
-    if (!str) {
-        return [];
+function trimConfigStr(str) {
+    return str.replace(/^[ \t\r\n]+/, '').replace(/[ \t\r\n]+$/, '');
+}
+
+/**
+ * @param {string | undefined} str
+ * @returns {boolean | null | undefined} `undefined` if not set, `null` if
+ *      invalid.
+ */
+function parseUsePathAsEntrySpanName(str) {
+    const val = trimConfigStr(str ?? '').toLowerCase();
+    switch (val) {
+        case '':
+            return undefined;
+        case 'true':
+            return true;
+        case 'false':
+            return false;
+        default:
+            return null;
+    }
+}
+
+/**
+ * @param {string | undefined} str
+ * @returns {string[] | undefined} `undefined` if not set. "," is an empty list.
+ */
+function parseEntrySpanNameGroups(str) {
+    if (trimConfigStr(str ?? '') === '') {
+        return undefined;
     }
     return str
         .split(',')
-        .map((s) => s.trim())
+        .map(trimConfigStr)
         .filter((s) => s !== '');
 }
 
 /**
- * @param {ReadableSpan} span
+ * @param {Span} span
+ * @returns {boolean}
+ */
+function isEntrySpan(span) {
+    return !span.parentSpanContext || span.parentSpanContext.isRemote === true;
+}
+
+/**
+ * @param {Span} span
  * @returns {string | undefined}
  */
 function nameWithPath(span) {
@@ -110,10 +144,11 @@ function nameWithPath(span) {
     if (typeof method !== 'string' || typeof path !== 'string') {
         return undefined;
     }
-    // Without a route, HTTP server instrumentations name the span with just
-    // the method: `@opentelemetry/instrumentation-http` uses the method as
-    // received (`http.request.method_original` when it is not a known one),
-    // semconv uses `HTTP` for unknown methods.
+    if (method === '' || path === '') {
+        return undefined;
+    }
+    // For unknown methods, `@opentelemetry/instrumentation-http` uses the
+    // original method as the name, rather than `HTTP`.
     const name = span.name;
     const hasGenericHttpName =
         name === method ||
@@ -125,22 +160,6 @@ function nameWithPath(span) {
     return `${name} ${path}`;
 }
 
-/**
- * Return a span with the given name, preserving other properties of the span.
- *
- * @param {ReadableSpan} span
- * @param {string} name
- * @returns {ReadableSpan}
- */
-function renamedSpan(span, name) {
-    return Object.create(span, {
-        name: {value: name, enumerable: true},
-    });
-}
-
-/**
- * Renames spans according to the span naming settings.
- */
 class SpanNamer {
     constructor() {
         this._usePath = false;
@@ -151,70 +170,54 @@ class SpanNamer {
     /**
      * @param {boolean} usePath
      */
-    setUsePathAsSpanName(usePath) {
+    setUsePathAsEntrySpanName(usePath) {
         this._usePath = usePath;
     }
 
     /**
      * @param {string[]} patterns
      */
-    setSpanNameGroups(patterns) {
+    setEntrySpanNameGroups(patterns) {
+        for (const pattern of patterns) {
+            if (/^\(\?-?i\)/.test(pattern)) {
+                log.warn(
+                    `entry span name group "${pattern}": the "(?i)" and "(?-i)" prefixes are matched literally, matching is always case-sensitive`
+                );
+            } else if (pattern === '*') {
+                log.warn('entry span name group "*" matches every entry span');
+            }
+        }
         this._groups = patterns.map((p) => new WildcardMatcher(p));
     }
 
     /**
-     * @param {ReadableSpan[]} spans
-     * @returns {ReadableSpan[]} The given array if no span was renamed,
-     *      otherwise a new array.
+     * @param {Span} span
      */
-    rename(spans) {
-        const usePath = this._usePath;
-        const groups = this._groups;
-        if (!usePath && groups.length === 0) {
-            return spans;
+    rename(span) {
+        if (!this._usePath && this._groups.length === 0) {
+            return;
         }
-        let result = spans;
-        for (let i = 0; i < spans.length; i++) {
-            const newName = this._spanName(spans[i], usePath, groups);
-            if (newName !== undefined) {
-                if (result === spans) {
-                    result = spans.slice();
-                }
-                result[i] = renamedSpan(spans[i], newName);
-            }
+        if (!isEntrySpan(span)) {
+            return;
         }
-        return result;
-    }
-
-    /**
-     * @param {ReadableSpan} span
-     * @param {boolean} usePath
-     * @param {WildcardMatcher[]} groups
-     * @returns {string | undefined} The new name, if it changed.
-     */
-    _spanName(span, usePath, groups) {
         let name = span.name;
-        let changed = false;
-        if (usePath) {
-            const pathName = nameWithPath(span);
-            if (pathName !== undefined) {
-                name = pathName;
-                changed = true;
-            }
+        if (this._usePath) {
+            name = nameWithPath(span) ?? name;
         }
-        for (let i = 0; i < groups.length; i++) {
-            if (groups[i].matches(name)) {
-                name = groups[i].pattern;
-                changed = true;
+        for (const group of this._groups) {
+            if (group.matches(name)) {
+                name = group.pattern;
                 break;
             }
         }
-        return changed ? name : undefined;
+        if (name !== span.name) {
+            span.updateName(name);
+        }
     }
 }
 
 module.exports = {
-    WildcardMatcher,
     SpanNamer,
-    parseSpanNameGroups,
+    parseUsePathAsEntrySpanName,
+    parseEntrySpanNameGroups,
 };

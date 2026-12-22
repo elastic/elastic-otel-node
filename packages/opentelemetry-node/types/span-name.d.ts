@@ -1,31 +1,4 @@
-export type ReadableSpan = import('@opentelemetry/sdk-trace').ReadableSpan;
-/**
- * A case-sensitive matcher for patterns where `*` matches zero or more
- * characters. There is no escaping, so a pattern cannot match a literal `*`
- * other than via a wildcard.
- */
-export class WildcardMatcher {
-    /**
-     * @param {string} pattern
-     */
-    constructor(pattern: string);
-    pattern: string;
-    _segments: string[];
-    /**
-     * Returns whether `str` matches the pattern.
-     *
-     * The pattern is split on `*` into segments. `str` must start with the
-     * first segment, end with the last one, and contain the segments in
-     * between in order.
-     *
-     * @param {string} str
-     * @returns {boolean}
-     */
-    matches(str: string): boolean;
-}
-/**
- * Renames spans according to the span naming settings.
- */
+export type Span = import('@opentelemetry/sdk-trace').Span;
 export class SpanNamer {
     _usePath: boolean;
     /** @type {WildcardMatcher[]} */
@@ -33,30 +6,41 @@ export class SpanNamer {
     /**
      * @param {boolean} usePath
      */
-    setUsePathAsSpanName(usePath: boolean): void;
+    setUsePathAsEntrySpanName(usePath: boolean): void;
     /**
      * @param {string[]} patterns
      */
-    setSpanNameGroups(patterns: string[]): void;
+    setEntrySpanNameGroups(patterns: string[]): void;
     /**
-     * @param {ReadableSpan[]} spans
-     * @returns {ReadableSpan[]} The given array if no span was renamed,
-     *      otherwise a new array.
+     * @param {Span} span
      */
-    rename(spans: ReadableSpan[]): ReadableSpan[];
-    /**
-     * @param {ReadableSpan} span
-     * @param {boolean} usePath
-     * @param {WildcardMatcher[]} groups
-     * @returns {string | undefined} The new name, if it changed.
-     */
-    _spanName(span: ReadableSpan, usePath: boolean, groups: WildcardMatcher[]): string | undefined;
+    rename(span: Span): void;
 }
 /**
- * Parse a comma-separated list of span name group patterns. Parsing mimics
- * `getStringListFromEnv`, which is used for `ELASTIC_OTEL_SPAN_NAME_GROUPS`.
- *
  * @param {string | undefined} str
- * @returns {string[]}
+ * @returns {boolean | null | undefined} `undefined` if not set, `null` if
+ *      invalid.
  */
-export function parseSpanNameGroups(str: string | undefined): string[];
+export function parseUsePathAsEntrySpanName(str: string | undefined): boolean | null | undefined;
+/**
+ * @param {string | undefined} str
+ * @returns {string[] | undefined} `undefined` if not set. "," is an empty list.
+ */
+export function parseEntrySpanNameGroups(str: string | undefined): string[] | undefined;
+/**
+ * Matches `*` to zero or more code points and `?` to exactly one.
+ */
+declare class WildcardMatcher {
+    /**
+     * @param {string} pattern
+     */
+    constructor(pattern: string);
+    pattern: string;
+    _codePoints: number[];
+    /**
+     * @param {string} str
+     * @returns {boolean}
+     */
+    matches(str: string): boolean;
+}
+export {};

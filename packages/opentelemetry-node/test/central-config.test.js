@@ -1071,7 +1071,7 @@ test('central-config', (suite) => {
         },
 
         {
-            name: 'central-config-gen-telemetry.js use_path_as_span_name=true span_name_groups',
+            name: 'central-config-gen-telemetry.js use_path_as_entry_span_name=true entry_span_name_groups',
             args: ['./fixtures/central-config-gen-telemetry.js'],
             cwd: __dirname,
             env: () => {
@@ -1088,13 +1088,13 @@ test('central-config', (suite) => {
                     // central config before proceeding.
                     OTEL_METRIC_EXPORT_INTERVAL: '500',
                     OTEL_METRIC_EXPORT_TIMEOUT: '450',
-                    ELASTIC_OTEL_SPAN_NAME_GROUPS: 'GE*',
+                    ELASTIC_OTEL_ENTRY_SPAN_NAME_GROUPS: 'GE*',
                 };
             },
             before: () => {
                 const config = {
-                    use_path_as_span_name: 'true',
-                    span_name_groups: 'manual-*',
+                    use_path_as_entry_span_name: 'true',
+                    entry_span_name_groups: 'manual-*',
                 };
                 opampServer.setAgentConfigMap({
                     configMap: {
@@ -1110,8 +1110,6 @@ test('central-config', (suite) => {
             },
             // verbose: true,
             checkTelemetry: (t, col) => {
-                // The central config `span_name_groups` replaces the
-                // `ELASTIC_OTEL_SPAN_NAME_GROUPS` patterns.
                 const spans = filterOutDnsNetSpans(col.sortedSpans);
                 t.deepEqual(
                     spans.map((s) => `${s.kind} ${s.name}`),
@@ -1125,7 +1123,7 @@ test('central-config', (suite) => {
         },
 
         {
-            name: 'central-config-gen-telemetry.js use_path_as_span_name=bogus',
+            name: 'central-config-gen-telemetry.js use_path_as_entry_span_name=bogus',
             args: ['./fixtures/central-config-gen-telemetry.js'],
             cwd: __dirname,
             env: () => {
@@ -1142,12 +1140,12 @@ test('central-config', (suite) => {
                     // central config before proceeding.
                     OTEL_METRIC_EXPORT_INTERVAL: '500',
                     OTEL_METRIC_EXPORT_TIMEOUT: '450',
-                    ELASTIC_OTEL_SPAN_NAME_GROUPS: 'GE*',
+                    ELASTIC_OTEL_ENTRY_SPAN_NAME_GROUPS: 'GE*',
                 };
             },
             before: () => {
                 const config = {
-                    use_path_as_span_name: 'bogus',
+                    use_path_as_entry_span_name: 'bogus',
                 };
                 opampServer.setAgentConfigMap({
                     configMap: {
@@ -1163,13 +1161,12 @@ test('central-config', (suite) => {
             },
             // verbose: true,
             checkTelemetry: (t, col, stdout) => {
-                // The `ELASTIC_OTEL_SPAN_NAME_GROUPS` patterns still apply.
                 const spans = filterOutDnsNetSpans(col.sortedSpans);
                 t.deepEqual(
                     spans.map((s) => `${s.kind} ${s.name}`),
                     [
                         'SPAN_KIND_INTERNAL manual-span',
-                        'SPAN_KIND_CLIENT GE*',
+                        'SPAN_KIND_CLIENT GET',
                         'SPAN_KIND_SERVER GE*',
                     ]
                 );
@@ -1185,7 +1182,33 @@ test('central-config', (suite) => {
                 t.ok(rec);
                 t.equal(
                     rec.applyErrs[0],
-                    'unknown "use_path_as_span_name" value: "bogus"'
+                    'unknown "use_path_as_entry_span_name" value: "bogus"'
+                );
+            },
+        },
+
+        {
+            name: 'entry_span_name_groups changes at runtime',
+            args: ['./fixtures/central-config-entry-span-name-groups.js'],
+            cwd: __dirname,
+            env: () => {
+                return {
+                    NODE_OPTIONS: '--import @elastic/opentelemetry-node',
+                    ELASTIC_OTEL_OPAMP_ENDPOINT: opampServer.endpoint,
+                    ELASTIC_OTEL_EXPERIMENTAL_OPAMP_HEARTBEAT_INTERVAL: '300',
+                    ELASTIC_OTEL_TEST_OPAMP_CLIENT_DIAG_ENABLED: 'true',
+                    ELASTIC_OTEL_ENTRY_SPAN_NAME_GROUPS: 'step-*',
+                };
+            },
+            // verbose: true,
+            checkTelemetry: (t, col) => {
+                const spans = col.sortedSpans.filter(
+                    (s) =>
+                        s.scope.name === 'central-config-entry-span-name-groups'
+                );
+                t.deepEqual(
+                    spans.map((s) => s.name),
+                    ['step-*', 'started-*', 'step-2', 'step-3', 'step-*']
                 );
             },
         },
